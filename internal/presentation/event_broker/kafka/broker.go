@@ -30,6 +30,7 @@ type broker struct {
 	group, deadLetter string
 	mu                sync.Mutex
 	readers           []*kafka.Reader
+	retryWorkers      resilience.KafkaRetryQueueWorkers
 	db                *sqlx.DB
 }
 
@@ -73,10 +74,8 @@ func (b *broker) Subscribe(ctx context.Context, subject, durable string, handler
 		return b.runExplicitConsumerGroup(ctx, subject, durable, handler)
 	}
 	group := b.group
-	go func() {
-		_ = (resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}).Run(ctx)
-	}()
-	r := kafka.NewReader(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond})
+	b.retryWorkers.Start(ctx, resilience.KafkaRetryQueueConfig{Brokers: b.brokers, Group: group, MaxAttempts: resilience.DefaultRetryPolicy.MaxAttempts}, nil)
+	r := kafka.NewReader(kafkaprop.ConsumerReaderConfig(kafka.ReaderConfig{Brokers: b.brokers, Topic: subject, GroupID: group, MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond}))
 	b.mu.Lock()
 	b.readers = append(b.readers, r)
 	b.mu.Unlock()

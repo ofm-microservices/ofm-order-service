@@ -163,7 +163,7 @@ RETURNING ` + orderColumns
 const requestRevisionQuery = `
 UPDATE orders
 SET status = $2, revision_count_used = revision_count_used + 1, updated_at = NOW()
-WHERE order_id = $1 AND buyer_id = $3
+WHERE order_id = $1 AND buyer_id = $3 AND status = 'delivered'
 RETURNING ` + orderColumns
 
 const upsertOrderRevisionQuery = `
@@ -619,7 +619,20 @@ func (r *repo) RequestRevision(ctx context.Context, params domain.RequestRevisio
 
 	if _, err := scanOrder(tx.QueryRowContext(ctx, requestRevisionQuery, params.OrderID, domain.OrderStatusRevisionRequested, params.BuyerID)); err != nil {
 		if err == sql.ErrNoRows {
-			return nil, domain.ErrOrderNotFound
+			current, lookupErr := scanOrder(tx.QueryRowContext(ctx, getOrderByIDQuery, params.OrderID))
+			if lookupErr != nil {
+				if lookupErr == sql.ErrNoRows {
+					return nil, domain.ErrOrderNotFound
+				}
+				return nil, lookupErr
+			}
+			if current.BuyerID != params.BuyerID || current.Status != domain.OrderStatusRevisionRequested {
+				return nil, domain.ErrOrderNotFound
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			return mapRow(current), nil
 		}
 		return nil, err
 	}
